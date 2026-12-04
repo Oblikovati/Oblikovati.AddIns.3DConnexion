@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Home Isometric View">
+  <title>Home Isometric View</title>
+  <desc>Reset camera to home isometric view.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="8,5.2 13.4,7.9 8,10.6 2.6,7.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.0" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="2.6,7.9 8,10.6 8,14.6 2.6,11.9" fill="#9EA6B8" stroke="#181B22" stroke-width="1.0" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="13.4,7.9 8,10.6 8,14.6 13.4,11.9" fill="#677084" stroke="#181B22" stroke-width="1.0" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M3.2,5.0 L8,1.5 L12.8,5.0" fill="none" class="s-accent-selection-bright" stroke="#2DD4BF" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

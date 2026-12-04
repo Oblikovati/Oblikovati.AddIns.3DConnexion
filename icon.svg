@@ -1,12 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Oblikovati SpaceMouse">
-  <rect width="64" height="64" rx="12" fill="#1f2430"/>
-  <!-- the puck: a base and a cap you push/twist for 6-DOF navigation -->
-  <ellipse cx="32" cy="44" rx="18" ry="7" fill="#8893a5"/>
-  <ellipse cx="32" cy="30" rx="13" ry="9" fill="#c8cdd8"/>
-  <ellipse cx="32" cy="28" rx="13" ry="9" fill="#3ddc97"/>
-  <!-- orbit/twist arc -->
-  <path d="M19 24 a13 9 0 0 1 26 0" fill="none" stroke="#7c5cff" stroke-width="3" stroke-linecap="round"/>
-  <path d="M44 20 l3 6 l-6 -1 Z" fill="#7c5cff"/>
-  <!-- push/pull (zoom) arrows -->
-  <path d="M32 10 v8 M28 14 l4 -4 l4 4" fill="none" stroke="#7c5cff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="3Dconnexion SpaceMouse">
+  <title>3Dconnexion SpaceMouse</title>
+  <desc>2.5D 6-DOF controller puck with Indigo sensor cap and XYZ orbital motion vectors.</desc>
+  <g id="layer-body">
+    <ellipse cx="32" cy="47" rx="22" ry="9" class="f-icon-body-side s-icon-body-stroke" fill="#677084" stroke="#181B22" stroke-width="2.0"/>
+    <path d="M18,32 C18,26.5 46,26.5 46,32 V42.5 C46,48 18,48 18,42.5 Z" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="2.0"/>
+    <ellipse cx="32" cy="32" rx="14" ry="6" class="f-icon-body-top s-icon-body-stroke" fill="#D2D7E2" stroke="#181B22" stroke-width="1.9"/>
+  </g>
+  <g id="layer-accent">
+    <ellipse cx="32" cy="32" rx="8.8" ry="3.5" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.5"/>
+    <path d="M32,22 V8.5 M26.5,14 L32,8 L37.5,14" class="s-icon-cutout" fill="none" stroke="#121317" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M32,22 V8.5 M26.5,14 L32,8 L37.5,14" class="s-accent-selection-bright" fill="none" stroke="#2DD4BF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12,26 C15,18 23,15 27,15 M52,26 C49,18 41,15 37,15" class="s-accent-brand" fill="none" stroke="#8172FA" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3 2.5"/>
+  </g>
 </svg>

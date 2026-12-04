@@ -13,6 +13,8 @@ import (
 // target) → roll → pan (constant distance) → dolly (toward/away from the target). A
 // degenerate frame (eye on target, or up parallel to the view direction) or an all-zero
 // sample is returned unchanged.
+//
+//	next := navigate.Apply(frame, sample, navigate.DefaultConfig())
 func Apply(cam Frame, s device.MotionSample, cfg Config) Frame {
 	b, ok := makeBasis(cam)
 	if !ok {
@@ -22,8 +24,11 @@ func Apply(cam Frame, s device.MotionSample, cfg Config) Frame {
 	if m.zero() {
 		return cam
 	}
-	dist := cam.Eye.DistanceTo(cam.Target)
+	return stepFrame(cam, b, m, cfg.MinDistanceFrac)
+}
 
+func stepFrame(cam Frame, b basis, m motion, minFrac float64) Frame {
+	dist := cam.Eye.DistanceTo(cam.Target)
 	eye, target, up := cam.Eye, cam.Target, cam.Up
 	if m.pitch != 0 || m.yaw != 0 {
 		eye, up = orbit(eye, target, up, b, m.pitch, m.yaw)
@@ -36,7 +41,7 @@ func Apply(cam Frame, s device.MotionSample, cfg Config) Frame {
 		eye, target = eye.TranslateBy(offset), target.TranslateBy(offset)
 	}
 	if m.dolly != 0 {
-		eye = dolly(eye, target, m.dolly*dist, cfg.MinDistanceFrac)
+		eye = dolly(eye, target, m.dolly*dist, minFrac)
 	}
 	return Frame{Eye: eye, Target: target, Up: up, FOV: cam.FOV}
 }
@@ -58,6 +63,7 @@ func (m motion) zero() bool {
 // SpaceMouse-flat layout: slide → pan, push/pull → dolly, tilt fore/aft → pitch, twist →
 // yaw, tilt left/right → roll. Signs are tuned on hardware via the invert flags.
 func (c Config) motion(s device.MotionSample) motion {
+	s = c.filterSample(s)
 	dt := c.dt(s.Period)
 	pan := sign(c.InvertPan) * c.PanSpeed * dt
 	return motion{

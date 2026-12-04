@@ -4,6 +4,8 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -13,12 +15,13 @@ import (
 	"oblikovati.org/spacemouse/device"
 )
 
-// fakeHost records the method calls the engine makes and replies with canned JSON, so the
-// tests assert what the engine sends the host without a live session.
+// fakeHost is a named test fake for HostCaller that records outbound wire calls and
+// serves canned JSON replies or per-method errors without a live host session.
 type fakeHost struct {
 	mu    sync.Mutex
 	calls []hostCall
 	reply map[string][]byte
+	errs  map[string]error
 }
 
 type hostCall struct {
@@ -26,14 +29,24 @@ type hostCall struct {
 	req    []byte
 }
 
+func newFakeHost() *fakeHost {
+	return &fakeHost{
+		reply: map[string][]byte{wire.MethodViewGetCamera: cameraReply()},
+		errs:  map[string]error{},
+	}
+}
+
 func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.calls = append(h.calls, hostCall{method, append([]byte(nil), req...)})
+	h.calls = append(h.calls, hostCall{method: method, req: append([]byte(nil), req...)})
+	if err, ok := h.errs[method]; ok && err != nil {
+		return nil, err
+	}
 	if r, ok := h.reply[method]; ok {
 		return r, nil
 	}
-	return []byte("{}"), nil
+	return []byte(`{"ok":true}`), nil
 }
 
 func (h *fakeHost) countOf(method string) int {
@@ -48,6 +61,18 @@ func (h *fakeHost) countOf(method string) int {
 	return n
 }
 
+func (h *fakeHost) callsOf(method string) []hostCall {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []hostCall
+	for _, c := range h.calls {
+		if c.method == method {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (h *fakeHost) lastReq(method string) []byte {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -59,7 +84,6 @@ func (h *fakeHost) lastReq(method string) []byte {
 	return nil
 }
 
-// cameraReply is a view.getCamera response 10cm down +X looking at the origin, +Z up.
 func cameraReply() []byte {
 	b, _ := json.Marshal(wire.CameraView{
 		Eye: types.NewPoint(10, 0, 0), Target: types.NewPoint(0, 0, 0),
@@ -68,8 +92,9 @@ func cameraReply() []byte {
 	return b
 }
 
-// fakeDevice replays a fixed list of samples then closes.
+// fakeDevice is a named test fake for device.Device backed by a buffered sample channel.
 type fakeDevice struct {
+	mu     sync.Mutex
 	ch     chan device.MotionSample
 	closed bool
 }
@@ -83,42 +108,111 @@ func newFakeDevice(samples ...device.MotionSample) *fakeDevice {
 	return &fakeDevice{ch: ch}
 }
 
+func newOpenFakeDevice() *fakeDevice {
+	return &fakeDevice{ch: make(chan device.MotionSample, 4)}
+}
+
 func (d *fakeDevice) Samples() <-chan device.MotionSample { return d.ch }
-func (d *fakeDevice) Close() error                        { d.closed = true; return nil }
+
+func (d *fakeDevice) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
+	return nil
+}
+
+func (d *fakeDevice) isClosed() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.closed
+}
+
+// fakeDeviceOpener is a named test fake for device.Opener.
+type fakeDeviceOpener struct {
+	dev device.Device
+	err error
+}
+
+func (o *fakeDeviceOpener) Open() (device.Device, error) {
+	if o.err != nil {
+		return nil, o.err
+	}
+	return o.dev, nil
+}
 
 func newEngine(t *testing.T) (*Engine, *fakeHost) {
 	t.Helper()
-	host := &fakeHost{reply: map[string][]byte{wire.MethodViewGetCamera: cameraReply()}}
-	eng := NewEngine(host, func() (device.Device, error) { return newFakeDevice(), nil })
-	return eng, host
+	host := newFakeHost()
+	opener := &fakeDeviceOpener{dev: newFakeDevice()}
+	return NewEngine(host, opener.Open), host
 }
 
-func TestRegisterCommandsPlacesAll(t *testing.T) {
+func TestRegisterCommandsMultiRibbonViewNavigation(t *testing.T) {
 	eng, host := newEngine(t)
 	if err := eng.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	if n := host.countOf(wire.MethodCommandsCreate); n != len(commands) {
-		t.Fatalf("created %d commands, want %d", n, len(commands))
+	created := host.callsOf(wire.MethodCommandsCreate)
+	if len(created) != 4 {
+		t.Fatalf("created %d commands, want 4", len(created))
 	}
-	// Every created command lands on the SpaceMouse tab's Navigation panel of the part ribbon.
-	for _, c := range host.calls {
-		if c.method != wire.MethodCommandsCreate {
-			continue
-		}
+	if host.countOf(wire.MethodDockableWindowsSet) != 0 {
+		t.Fatal("utility add-in must register zero permanent DockableWindows")
+	}
+
+	wantRibbons := []types.RibbonKey{types.PartRibbon, types.AssemblyRibbon, types.DrawingRibbon}
+	byID := make(map[string]wire.CreateCommandArgs, len(created))
+	for _, c := range created {
 		var a wire.CreateCommandArgs
 		if err := json.Unmarshal(c.req, &a); err != nil {
 			t.Fatal(err)
 		}
-		if a.Ribbon != types.PartRibbon || a.Tab != ribbonTab || a.Category != ribbonPanel {
-			t.Errorf("command %q placed at ribbon=%q tab=%q panel=%q", a.ID, a.Ribbon, a.Tab, a.Category)
+		byID[a.ID] = a
+		if a.Ribbon != types.PartRibbon || !reflect.DeepEqual(a.Ribbons, wantRibbons) {
+			t.Errorf("command %q ribbons = (%q, %v), want Part + %v", a.ID, a.Ribbon, a.Ribbons, wantRibbons)
 		}
-		if a.IconSVG == "" {
-			t.Errorf("command %q has no icon", a.ID)
+		if a.Tab != "View" || a.Category != "Navigation" || a.Placement != types.PlacementRibbon {
+			t.Errorf("command %q placed at tab=%q category=%q placement=%v", a.ID, a.Tab, a.Category, a.Placement)
 		}
 	}
-	if host.countOf(wire.MethodCommandsSetState) == 0 {
-		t.Error("initial toggle state was not set")
+
+	toggle := byID[ToggleCommandID]
+	if toggle.Kind != types.ToggleControl || toggle.ButtonStyle != types.LargeIconButton || toggle.IconSVG == "" {
+		t.Errorf("Toggle spec mismatch: kind=%v style=%v iconLen=%d", toggle.Kind, toggle.ButtonStyle, len(toggle.IconSVG))
+	}
+
+	for _, id := range []string{HomeCommandID, SensitivityCommandID, SettingsCommandID} {
+		cmd, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing command %q", id)
+		}
+		if cmd.Kind != types.ButtonControl || cmd.ButtonStyle != types.SmallIconButton {
+			t.Errorf("command %q kind=%v style=%v, want ButtonControl + SmallIconButton", id, cmd.Kind, cmd.ButtonStyle)
+		}
+		if cmd.IconSVG == "" || cmd.IconSmallSVG == "" {
+			t.Errorf("command %q missing 16x16 IconSVG/IconSmallSVG", id)
+		}
+	}
+	if byID[SensitivityCommandID].DisplayName != "Sensitivity: Medium" {
+		t.Errorf("initial sensitivity label = %q, want %q", byID[SensitivityCommandID].DisplayName, "Sensitivity: Medium")
+	}
+
+	var initState wire.SetCommandStateArgs
+	if err := json.Unmarshal(host.lastReq(wire.MethodCommandsSetState), &initState); err != nil {
+		t.Fatal(err)
+	}
+	if initState.ID != ToggleCommandID || !initState.Active {
+		t.Errorf("initial toggle SetState = %+v, want ID=%q Active=true", initState, ToggleCommandID)
+	}
+}
+
+func TestSetupPropagatesCommandRegistrationError(t *testing.T) {
+	host := newFakeHost()
+	host.errs[wire.MethodCommandsCreate] = errors.New("rpc create failed")
+	opener := &fakeDeviceOpener{dev: newFakeDevice()}
+	eng := NewEngine(host, opener.Open)
+	if err := eng.Setup(); err == nil {
+		t.Fatal("expected Setup to return command creation error")
 	}
 }
 
@@ -136,7 +230,6 @@ func TestOnSampleDrivesCamera(t *testing.T) {
 	if err := json.Unmarshal(host.lastReq(wire.MethodViewSetCamera), &got); err != nil {
 		t.Fatal(err)
 	}
-	// A yaw orbit must move the eye off the start (10,0,0) while keeping distance ≈ 10.
 	if got.Eye.X == 10 && got.Eye.Y == 0 {
 		t.Fatalf("camera did not move: %+v", got.Eye)
 	}
@@ -145,135 +238,141 @@ func TestOnSampleDrivesCamera(t *testing.T) {
 	}
 }
 
-func TestDisabledDoesNotDriveCamera(t *testing.T) {
+func TestOnSampleToleratesCameraTransportErrors(t *testing.T) {
 	eng, host := newEngine(t)
-	eng.enabled = false
+	host.errs[wire.MethodViewGetCamera] = errors.New("camera unavailable")
+	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second})
+	if host.countOf(wire.MethodViewSetCamera) != 0 {
+		t.Fatal("SetCamera should not run when GetCamera fails")
+	}
+
+	delete(host.errs, wire.MethodViewGetCamera)
+	host.errs[wire.MethodViewSetCamera] = errors.New("set camera failed")
+	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second})
+	if host.countOf(wire.MethodViewSetCamera) != 1 {
+		t.Fatal("expected SetCamera attempt after GetCamera recovered")
+	}
+}
+
+func TestDisabledAndZeroSamplesDoNotDriveCamera(t *testing.T) {
+	eng, host := newEngine(t)
+	eng.onSample(device.MotionSample{Period: time.Second})
+	eng.dispatchCommand(ToggleCommandID)
 	eng.onSample(device.MotionSample{Tx: 1, Period: time.Second})
 	if host.countOf(wire.MethodViewSetCamera) != 0 {
-		t.Fatal("disabled engine moved the camera")
+		t.Fatal("disabled or zero sample moved the camera")
 	}
 }
 
-func TestZeroSampleDoesNotDriveCamera(t *testing.T) {
+func TestGestureCachesCameraReadUntilRest(t *testing.T) {
 	eng, host := newEngine(t)
-	eng.onSample(device.MotionSample{Period: time.Second}) // rest
-	if host.countOf(wire.MethodViewSetCamera) != 0 {
-		t.Fatal("rest sample moved the camera")
-	}
-}
-
-func TestGestureCachesCameraRead(t *testing.T) {
-	eng, host := newEngine(t)
-	// Two motion samples in one gesture: the camera is read once, then integrated locally.
 	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second})
 	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second})
 	if n := host.countOf(wire.MethodViewGetCamera); n != 1 {
 		t.Fatalf("gesture read the camera %d times, want 1", n)
 	}
-	if n := host.countOf(wire.MethodViewSetCamera); n != 2 {
-		t.Fatalf("gesture wrote the camera %d times, want 2", n)
-	}
-}
-
-func TestRestEndsGesture(t *testing.T) {
-	eng, host := newEngine(t)
-	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second}) // gesture 1
-	eng.onSample(device.MotionSample{Period: time.Second})        // rest
-	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second}) // gesture 2
+	eng.onSample(device.MotionSample{Period: time.Second}) // rest ends gesture
+	eng.onSample(device.MotionSample{Rz: 1, Period: time.Second})
 	if n := host.countOf(wire.MethodViewGetCamera); n != 2 {
-		t.Fatalf("expected a fresh read per gesture (2), got %d", n)
+		t.Fatalf("expected fresh read on new gesture (2), got %d", n)
 	}
 }
 
-func TestToggleEnabled(t *testing.T) {
+func TestToggleEnabledAndHomeOrientation(t *testing.T) {
 	eng, host := newEngine(t)
-	if !eng.enabled {
-		t.Fatal("engine should start enabled")
-	}
 	eng.dispatchCommand(ToggleCommandID)
-	if eng.enabled {
-		t.Fatal("toggle did not disable")
-	}
-	var a wire.SetCommandStateArgs
-	_ = json.Unmarshal(host.lastReq(wire.MethodCommandsSetState), &a)
-	if a.ID != ToggleCommandID || a.Active {
-		t.Fatalf("toggle state not reflected: %+v", a)
-	}
-}
-
-func TestSensitivityCycles(t *testing.T) {
-	eng, host := newEngine(t)
-	start := eng.sensIdx
-	eng.dispatchCommand(SensitivityCommandID)
-	if eng.sensIdx != (start+1)%len(sensitivityPresets) {
-		t.Fatalf("sensitivity did not advance: %d -> %d", start, eng.sensIdx)
-	}
-	// The faster preset must raise the configured orbit speed.
-	if eng.cfg.OrbitSpeed <= configForSensitivity(start).OrbitSpeed {
-		t.Fatalf("config not updated for new sensitivity: %v", eng.cfg.OrbitSpeed)
-	}
-	var a wire.SetCommandStateArgs
-	_ = json.Unmarshal(host.lastReq(wire.MethodCommandsSetState), &a)
-	if a.DisplayName == "" {
-		t.Fatal("sensitivity label not updated")
-	}
-}
-
-func TestHomeSetsOrientation(t *testing.T) {
-	eng, host := newEngine(t)
-	eng.dispatchCommand(HomeCommandID)
-	var a wire.SetOrientationArgs
-	if err := json.Unmarshal(host.lastReq(wire.MethodViewSetOrientation), &a); err != nil {
+	var st wire.SetCommandStateArgs
+	if err := json.Unmarshal(host.lastReq(wire.MethodCommandsSetState), &st); err != nil {
 		t.Fatal(err)
 	}
-	if a.Orientation != types.IsoTopRightViewOrientation || !a.Fit {
-		t.Fatalf("home did not request a fitted iso view: %+v", a)
+	if st.ID != ToggleCommandID || st.Active {
+		t.Fatalf("toggle state not reflected: %+v", st)
+	}
+
+	eng.dispatchCommand(HomeCommandID)
+	var orient wire.SetOrientationArgs
+	if err := json.Unmarshal(host.lastReq(wire.MethodViewSetOrientation), &orient); err != nil {
+		t.Fatal(err)
+	}
+	if orient.Orientation != types.IsoTopRightViewOrientation || !orient.Fit {
+		t.Fatalf("home did not request a fitted iso view: %+v", orient)
 	}
 }
 
-func TestNotifyRoutesCommandStarted(t *testing.T) {
+func TestSensitivityCyclesLabelsAndSpeeds(t *testing.T) {
+	eng, host := newEngine(t)
+	wantSequence := []struct {
+		label string
+		scale float64
+	}{
+		{"Sensitivity: High", 2.0},
+		{"Sensitivity: Low", 0.5},
+		{"Sensitivity: Medium", 1.0},
+	}
+	baseOrbit := DefaultTuning().Config().OrbitSpeed
+	for _, want := range wantSequence {
+		eng.dispatchCommand(SensitivityCommandID)
+		var st wire.SetCommandStateArgs
+		if err := json.Unmarshal(host.lastReq(wire.MethodCommandsSetState), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.ID != SensitivityCommandID || st.DisplayName != want.label {
+			t.Fatalf("SetState = %+v, want label %q", st, want.label)
+		}
+		if got := eng.Config().OrbitSpeed; got != baseOrbit*want.scale {
+			t.Fatalf("OrbitSpeed = %v, want %v", got, baseOrbit*want.scale)
+		}
+	}
+}
+
+func TestNotifyRoutesCommandStartedAndIgnoresNoise(t *testing.T) {
 	eng, _ := newEngine(t)
 	ev, _ := json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ToggleCommandID})
 	eng.Notify(ev)
 	if eng.enabled {
-		t.Fatal("Notify did not dispatch the toggle command")
+		t.Fatal("Notify did not dispatch ToggleCommandID")
 	}
-	// An unrelated event must be ignored.
+	eng.Notify([]byte(`{"type":"command.started","command":"Other.Command"}`))
 	eng.Notify([]byte(`{"type":"something.else"}`))
 	eng.Notify([]byte(`not json`))
 }
 
-func TestRunLoopStops(t *testing.T) {
-	host := &fakeHost{reply: map[string][]byte{wire.MethodViewGetCamera: cameraReply()}}
-	dev := newFakeDevice(device.MotionSample{Rz: 1, Period: time.Second})
-	eng := NewEngine(host, func() (device.Device, error) { return dev, nil })
-
+func TestRunLoopDrainsAndStopCancelsActiveStream(t *testing.T) {
+	host := newFakeHost()
+	drainedDev := newFakeDevice(device.MotionSample{Rz: 1, Period: time.Second})
+	opener := &fakeDeviceOpener{dev: drainedDev}
+	eng := NewEngine(host, opener.Open)
 	if err := eng.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	// The fake device's channel closes after its samples, so the loop drains and exits;
-	// Stop must then be safe and close the device.
 	waitFor(t, func() bool { return host.countOf(wire.MethodViewSetCamera) >= 1 })
 	eng.Stop()
-	if !dev.closed {
-		t.Fatal("Stop did not close the device")
+	if !drainedDev.isClosed() {
+		t.Fatal("Stop did not close drained device")
 	}
 	eng.Stop() // idempotent
+
+	// Also verify Stop exits via done channel when the device stream remains open.
+	liveDev := newOpenFakeDevice()
+	liveOpener := &fakeDeviceOpener{dev: liveDev}
+	liveEng := NewEngine(host, liveOpener.Open)
+	if err := liveEng.Setup(); err != nil {
+		t.Fatalf("live Setup: %v", err)
+	}
+	liveEng.Stop()
+	if !liveDev.isClosed() {
+		t.Fatal("Stop did not close live open device")
+	}
 }
 
 func TestStartDeviceToleratesOpenError(t *testing.T) {
-	host := &fakeHost{}
-	eng := NewEngine(host, func() (device.Device, error) { return nil, errOpen })
+	host := newFakeHost()
+	opener := &fakeDeviceOpener{err: errors.New("no device")}
+	eng := NewEngine(host, opener.Open)
 	if err := eng.Setup(); err != nil {
-		t.Fatalf("Setup should tolerate a missing device: %v", err)
+		t.Fatalf("Setup should tolerate missing device: %v", err)
 	}
 }
-
-type openErr struct{}
-
-func (openErr) Error() string { return "no device" }
-
-var errOpen = openErr{}
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()

@@ -16,8 +16,8 @@ import (
 	"oblikovati.org/spacemouse/navigate"
 )
 
-// HostCaller is the transport the engine talks to the host through — exactly the
-// api/client Caller contract, supplied by the cgo shell at Activate (or a fake in tests).
+// HostCaller is the transport the engine talks to the host through — matching the
+// [client.Caller] contract, supplied by the cgo/WASM shell at Activate or a fake in tests.
 type HostCaller interface {
 	Call(method string, req []byte) ([]byte, error)
 }
@@ -30,12 +30,17 @@ type Engine struct {
 	api  *client.Client
 	open device.Opener
 
-	mu      sync.Mutex
-	enabled bool            // navigation on/off (the Toggle command)
-	sensIdx int             // index into sensitivityPresets
-	cfg     navigate.Config // current tuning (sensitivity preset applied)
-	dev     device.Device   // open device, nil when not running
-	done    chan struct{}   // closed to stop the read loop
+	mu          sync.Mutex
+	enabled     bool            // navigation on/off (the Toggle command)
+	sensIdx     int             // index into sensitivityPresets
+	tuning      Tuning          // current 6-DOF speed scales and axis flags
+	savedTuning Tuning          // snapshot captured on TaskPanel open/apply for Cancel
+	cfg         navigate.Config // derived navigate.Config cached for onSample
+	panelOpen   bool            // whether the 6-DOF Settings TaskPanel is open
+	invalidCtrl string          // control ID holding an unparsable edit, if any
+	invalidMsg  string          // inline validation message for invalidCtrl
+	dev         device.Device   // open device, nil when not running
+	done        chan struct{}   // closed to stop the read loop
 
 	// cur caches the camera during one gesture so the engine reads view.getCamera once
 	// per gesture and integrates locally; reset to nil at rest. Touched only by the read
@@ -43,22 +48,28 @@ type Engine struct {
 	cur *navigate.Frame
 }
 
-// NewEngine binds the engine to the host transport and the device opener (injected so
-// tests can supply a fake device). Navigation starts enabled at medium sensitivity.
+// NewEngine binds a new [Engine] to the host transport and device opener, starting enabled
+// at medium (1.0x) sensitivity.
+//
+//	eng := bridge.NewEngine(caller, device.Open)
 func NewEngine(host HostCaller, open device.Opener) *Engine {
+	tuning := DefaultTuning()
 	return &Engine{
-		host:    host,
-		api:     client.New(host),
-		open:    open,
-		enabled: true,
-		sensIdx: defaultSensitivity,
-		cfg:     configForSensitivity(defaultSensitivity),
+		host:        host,
+		api:         client.New(host),
+		open:        open,
+		enabled:     true,
+		sensIdx:     defaultSensitivity,
+		tuning:      tuning,
+		savedTuning: tuning,
+		cfg:         tuning.Config(),
 	}
 }
 
-// Setup registers the ribbon commands and starts the device read loop. It MUST NOT run on
-// the host's session goroutine (host calls there deadlock the head) — the cgo shell runs
-// it on its own goroutine.
+// Setup registers the View ▸ Navigation ribbon commands and starts the device read loop.
+// Run it off the host's session goroutine so outbound RPC calls do not block Activate.
+//
+//	go func() { _ = eng.Setup() }()
 func (e *Engine) Setup() error {
 	if err := e.registerCommands(); err != nil {
 		return err
@@ -67,9 +78,24 @@ func (e *Engine) Setup() error {
 	return nil
 }
 
-// startDevice opens the SpaceMouse and runs its read loop. A missing device is not an
-// error: the add-in stays loaded with its commands, navigation is just inert until a
-// device appears (and the user re-activates).
+// Config returns a thread-safe snapshot of the active [navigate.Config].
+//
+//	cfg := eng.Config()
+func (e *Engine) Config() navigate.Config {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg
+}
+
+// Tuning returns a thread-safe snapshot of the active 6-DOF [Tuning].
+//
+//	tuning := eng.Tuning()
+func (e *Engine) Tuning() Tuning {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.tuning
+}
+
 func (e *Engine) startDevice() {
 	dev, err := e.open()
 	if err != nil {
@@ -83,7 +109,6 @@ func (e *Engine) startDevice() {
 	go e.run(dev, done)
 }
 
-// run consumes the device's motion stream until it closes or Stop signals done.
 func (e *Engine) run(dev device.Device, done chan struct{}) {
 	samples := dev.Samples()
 	for {
@@ -99,8 +124,6 @@ func (e *Engine) run(dev device.Device, done chan struct{}) {
 	}
 }
 
-// onSample applies one motion sample to the camera. A rest sample (or disabled
-// navigation) ends the current gesture so the next motion re-reads the live camera.
 func (e *Engine) onSample(s device.MotionSample) {
 	e.mu.Lock()
 	enabled, cfg := e.enabled, e.cfg
@@ -118,9 +141,6 @@ func (e *Engine) onSample(s device.MotionSample) {
 	e.pushCamera(next)
 }
 
-// gestureFrame returns the camera to integrate from: the cached frame mid-gesture, or a
-// fresh read from the host at the start of one (so the gesture builds on whatever the user
-// last left the view at).
 func (e *Engine) gestureFrame() (navigate.Frame, bool) {
 	if e.cur != nil {
 		return *e.cur, true
@@ -133,7 +153,6 @@ func (e *Engine) gestureFrame() (navigate.Frame, bool) {
 	return frameFromWire(cam), true
 }
 
-// pushCamera applies a frame to the host's active-view camera.
 func (e *Engine) pushCamera(f navigate.Frame) {
 	if _, err := e.api.View().SetCamera(wire.SetCameraArgs{
 		Eye: f.Eye, Target: f.Target, Up: f.Up, FOV: f.FOV,
@@ -142,17 +161,19 @@ func (e *Engine) pushCamera(f navigate.Frame) {
 	}
 }
 
-// frameFromWire converts the host's camera DTO into the navigate frame (identical fields;
-// the conversion keeps navigate free of the wire types).
 func frameFromWire(c wire.CameraView) navigate.Frame {
 	return navigate.Frame{Eye: c.Eye, Target: c.Target, Up: c.Up, FOV: c.FOV}
 }
 
-// Stop ends the device read loop and releases the device. Idempotent; called on Deactivate.
+// Stop terminates the device read loop and closes the hardware handle. Safe to call
+// repeatedly on Deactivate.
+//
+//	eng.Stop()
 func (e *Engine) Stop() {
 	e.mu.Lock()
 	dev, done := e.dev, e.done
 	e.dev, e.done = nil, nil
+	e.panelOpen = false
 	e.mu.Unlock()
 	if done != nil {
 		close(done)

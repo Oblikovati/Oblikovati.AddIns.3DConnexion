@@ -173,3 +173,39 @@ func TestDegenerateFrameUnchanged(t *testing.T) {
 		t.Fatalf("parallel-up frame changed: %+v", got)
 	}
 }
+
+func TestDominantAxisIsolatesStrongestMotion(t *testing.T) {
+	in := startFrame()
+	c := cfg()
+	c.DominantAxis = true
+
+	// Tz (0.5) dominates Tx (0.25) and Rz (0.3): motion must be pure dolly along +X.
+	got := Apply(in, sample(device.MotionSample{Tx: 0.25, Tz: 0.5, Rz: 0.3}), c)
+	pureDolly := Apply(in, sample(device.MotionSample{Tz: 0.5}), cfg())
+	if got != pureDolly {
+		t.Fatalf("dominant Tz mismatch: got %+v, want %+v", got, pureDolly)
+	}
+
+	// Deterministic tie-break: equal |Tx| and |Rz| chooses Tx (earlier in [Tx..Rz]).
+	tied := Apply(in, sample(device.MotionSample{Tx: -0.4, Rz: 0.4}), c)
+	purePanX := Apply(in, sample(device.MotionSample{Tx: -0.4}), cfg())
+	if tied != purePanX {
+		t.Fatalf("dominant tie-break mismatch: got %+v, want %+v", tied, purePanX)
+	}
+}
+
+func TestDefaultPeriodAndInvertZoom(t *testing.T) {
+	in := startFrame()
+	c := cfg()
+	// Unknown Period (0) falls back to DefaultPeriod (1/60s).
+	step := Apply(in, device.MotionSample{Tz: 0.5}, c)
+	if step.Eye.DistanceTo(step.Target) >= 10 {
+		t.Fatalf("zero-period sample did not dolly toward target: %+v", step.Eye)
+	}
+
+	c.InvertZoom = true
+	inv := Apply(in, sample(device.MotionSample{Tz: 0.5}), c)
+	if inv.Eye.DistanceTo(inv.Target) <= 10 {
+		t.Fatalf("inverted zoom did not dolly away from target: %+v", inv.Eye)
+	}
+}

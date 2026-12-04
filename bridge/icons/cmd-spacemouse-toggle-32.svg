@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="SpaceMouse Navigation">
+  <title>SpaceMouse Navigation</title>
+  <desc>Enable or pause 6-DOF SpaceMouse camera navigation.</desc>
+  <g id="layer-body">
+    <ellipse cx="16" cy="23.8" rx="11.2" ry="4.5" class="f-icon-body-side s-icon-body-stroke" fill="#677084" stroke="#181B22" stroke-width="1.2"/>
+    <path d="M9,16.5 C9,13.8 23,13.8 23,16.5 V21.6 C23,24.3 9,24.3 9,21.6 Z" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="1.2"/>
+    <ellipse cx="16" cy="16.5" rx="7" ry="3" class="f-icon-body-top s-icon-body-stroke" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15"/>
+  </g>
+  <g id="layer-accent">
+    <ellipse cx="16" cy="16.5" rx="4.3" ry="1.7" class="f-icon-mod-front" fill="#8172FA"/>
+    <path d="M16,11.5 V4.2 M13.0,7.2 L16,4.0 L19.0,7.2" class="s-icon-cutout" fill="none" stroke="#121317" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M16,11.5 V4.2 M13.0,7.2 L16,4.0 L19.0,7.2" class="s-accent-selection-bright" fill="none" stroke="#2DD4BF" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
